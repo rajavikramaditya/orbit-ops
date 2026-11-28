@@ -270,6 +270,19 @@ export async function unlockRole(next: Role, pin: string, pinConfirm?: string): 
   return 'name-required';
 }
 
+/**
+ * The Owner PIN lives in memory only. A reload keeps the tab's "unlocked as
+ * Owner" flag but loses the PIN, so the app would look like Owner while the
+ * server rejects every payment. Send that tab back to the login page instead.
+ */
+export function dropOwnerSessionWithoutPin() {
+  if (!state.remote || state.ownerPin) return;
+  if (readUnlocked() && readStoredRole() === 'owner') {
+    writeUnlocked(false);
+    emit();
+  }
+}
+
 /** Clear the unlocked session and return to the single login page (keep access key). */
 export function lockRole() {
   writeUnlocked(false);
