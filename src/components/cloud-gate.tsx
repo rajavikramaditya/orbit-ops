@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { connectCloud, migrateBrowser, saveAccessKey, useCloud } from '@/lib/sync';
-import { useRole, ROLE_LABEL, unlockWithIdentity, ownerNeedsFirstPin } from '@/lib/role';
+import { useRole, ROLE_LABEL, unlockWithIdentity, ownerNeedsFirstPin, dropOwnerSessionWithoutPin } from '@/lib/role';
 import { type Role } from '@/lib/store';
 import { useToast } from '@/components/toast';
 import { ArrowRight, Eye, EyeOff, Loader2, Lock, ShieldCheck, LayoutDashboard, Wallet, Film } from 'lucide-react';
@@ -21,7 +21,7 @@ export function CloudGate({ children }: { children: React.ReactNode }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => { void connectCloud(); }, []);
+  useEffect(() => { void connectCloud().then(dropOwnerSessionWithoutPin); }, []);
 
   const migrate = async () => {
     setBusy(true);
