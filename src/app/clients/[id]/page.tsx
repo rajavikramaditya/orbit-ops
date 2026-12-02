@@ -4,7 +4,8 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ArrowLeft, Phone, Plus, Minus, Pencil, Trash2, ExternalLink } from 'lucide-react';
-import { useStore, update, uid, touch, logActivity, sum, inr, fmtDate, monthLabel, daysSince, pendency, cycleStartDayOf, clientCycle, clampCycleDay, formatDay, today, type Client, type Payment, type Expense, type Stage } from '@/lib/store';
+import { useStore, update, uid, touch, logActivity, sum, inr, fmtDate, monthLabel, daysSince, pendency, cycleStartDayOf, clientCycle, clampCycleDay, formatDay, today, backlogOf, lastShootOn, lastPostedOn, moveContentStage, turnaroundDays, waitingDays, postedDate, STAGES, STUCK_AFTER_DAYS, type Client, type Payment, type Expense } from '@/lib/store';
+import { useStageMover } from '@/components/stage-date';
 import { useRole } from '@/lib/role';
 import { useToast } from '@/components/toast';
 import { Card, Button, Badge, HealthBadge, Avatar, ProgressBar, Field, Input, Select, Textarea, EmptyState, Sheet, SectionTitle, Segmented } from '@/components/ui';
@@ -19,6 +20,10 @@ export default function ClientDetailPage() {
   const { isOwner, canEdit, canPii, canFees } = useRole();
   const toast = useToast();
   const client = data.clients.find(c => c.id === id);
+  const mover = useStageMover(canEdit);
+  const [logOpen, setLogOpen] = useState(false);
+  const [lv, setLv] = useState({ title: '', shotOn: today(), posted: false, postedOn: today() });
+  const [lvError, setLvError] = useState('');
 
   const [tab, setTab] = useState<'overview' | 'work' | 'money' | 'activity'>('overview');
   const [editing, setEditing] = useState(false);
@@ -153,19 +158,39 @@ export default function ClientDetailPage() {
     toast('Deleted');
   };
 
-  const moveContent = (cid: string, stage: Stage) => {
+  const adjustBacklog = (delta: number) => {
     if (!canEdit) return;
     update(d => {
-      const item = d.content.find(x => x.id === cid);
       const c = d.clients.find(x => x.id === id);
-      if (!item || !c || item.stage === stage) return;
-      const wasPosted = item.stage === 'posted';
-      item.stage = stage;
-      item.stageAt = new Date().toISOString();
-      if (stage === 'posted' && !wasPosted) { c.videosPosted += 1; item.postedAt = new Date().toISOString(); logActivity(d, id, `Posted: ${item.title}`); }
-      if (wasPosted && stage !== 'posted') { c.videosPosted = Math.max(0, c.videosPosted - 1); item.postedAt = undefined; logActivity(d, id, `Moved back from posted: ${item.title}`); }
+      if (!c) return;
+      const next = Math.max(0, backlogOf(c) + delta);
+      if (next === backlogOf(c)) return;
+      c.backlog = next;
+      logActivity(d, id, `Pending from earlier months set to ${next}`);
       touch(d, id);
     });
+  };
+
+  const logVideo = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit) return;
+    const day = today();
+    if (lv.shotOn && lv.shotOn > day) return setLvError('The shoot date cannot be in the future.');
+    if (lv.posted && lv.postedOn > day) return setLvError('The posted date cannot be in the future.');
+    if (lv.posted && lv.shotOn && lv.postedOn < lv.shotOn) return setLvError('A video cannot be posted before it was shot.');
+    let counted: 'backlog' | 'cycle' | undefined;
+    update(d => {
+      const now = new Date().toISOString();
+      const vid = uid();
+      const title = lv.title.trim() || `Video ${fmtDate(lv.shotOn || day)}`;
+      d.content.unshift({ id: vid, clientId: id, title, stage: 'idea', assignee: '', createdAt: now, stageAt: now, stageLog: [{ stage: 'idea', at: now }] });
+      counted = moveContentStage(d, vid, lv.posted ? 'posted' : 'shot', { shotOn: lv.shotOn || undefined, postedOn: lv.posted ? lv.postedOn : undefined });
+      logActivity(d, id, `Video logged: ${title}`);
+    });
+    toast(counted === 'backlog' ? 'Video logged. Cleared 1 pending video from last month' : lv.posted ? 'Video logged as posted' : 'Shoot logged. Track it to posted from Work');
+    setLogOpen(false);
+    setLv({ title: '', shotOn: today(), posted: false, postedOn: today() });
+    setLvError('');
   };
 
   const toggleTask = (tid: string) => {
@@ -227,13 +252,26 @@ export default function ClientDetailPage() {
         <Card className="p-4">
           <p className="text-xs text-muted-foreground">This cycle</p>
           <div className="flex items-center gap-2 mt-1">
-            {canEdit && <button onClick={() => adjustPosted(-1)} aria-label="Decrease" className="h-7 w-7 rounded-lg border flex items-center justify-center hover:bg-muted"><Minus className="h-3.5 w-3.5" /></button>}
+            {canEdit && <button onClick={() => adjustPosted(-1)} aria-label="Correct count down" className="h-7 w-7 rounded-lg border flex items-center justify-center hover:bg-muted"><Minus className="h-3.5 w-3.5" /></button>}
             <p className="text-xl font-semibold tabular-nums flex-1 text-center">{client.videosPosted}<span className="text-muted-foreground text-sm">/{client.videosPromised}</span></p>
-            {canEdit && <button onClick={() => adjustPosted(1)} aria-label="Increase" className="h-7 w-7 rounded-lg border flex items-center justify-center hover:bg-muted"><Plus className="h-3.5 w-3.5" /></button>}
+            {canEdit && <button onClick={() => adjustPosted(1)} aria-label="Correct count up" className="h-7 w-7 rounded-lg border flex items-center justify-center hover:bg-muted"><Plus className="h-3.5 w-3.5" /></button>}
           </div>
           <ProgressBar value={client.videosPosted} max={client.videosPromised} tone={client.health} className="mt-2" />
           <p className="text-[11px] text-muted-foreground mt-1.5">{gap > 0 ? `${gap} behind pace` : gap === 0 ? 'Exactly on pace' : `${-gap} ahead of pace`}</p>
           <p className="text-[11px] text-muted-foreground">Cycle {formatDay(pace.cycle.start)} – {formatDay(pace.cycle.end)} · {pace.daysLeft}d left</p>
+          {backlogOf(client) > 0 && (
+            <div className="mt-2 rounded-lg bg-red-soft px-2.5 py-1.5 text-[11px] text-red flex items-center justify-between gap-2">
+              <span className="font-medium">{backlogOf(client)} pending from last month</span>
+              {canEdit && (
+                <span className="flex items-center gap-1">
+                  <button onClick={() => adjustBacklog(-1)} aria-label="Reduce pending" className="h-5 w-5 rounded border border-red/30 flex items-center justify-center hover:bg-card"><Minus className="h-3 w-3" /></button>
+                  <button onClick={() => adjustBacklog(1)} aria-label="Increase pending" className="h-5 w-5 rounded border border-red/30 flex items-center justify-center hover:bg-card"><Plus className="h-3 w-3" /></button>
+                </span>
+              )}
+            </div>
+          )}
+          <p className="text-[11px] text-muted-foreground mt-1.5">Last shoot: {lastShootOn(data, id) ? fmtDate(lastShootOn(data, id)) : '—'} · Last post: {lastPostedOn(data, id) ? fmtDate(lastPostedOn(data, id)) : '—'}</p>
+          {canEdit && <Button size="sm" className="mt-2 w-full" onClick={() => setLogOpen(true)}><Plus className="h-3.5 w-3.5" /> Log video</Button>}
         </Card>
         {canFees ? (
           <Card className="p-4">
@@ -324,13 +362,14 @@ export default function ClientDetailPage() {
                     <p className="text-sm font-medium truncate">{item.title}</p>
                     <span className="text-xs text-muted-foreground shrink-0">{item.assignee}</span>
                   </div>
+                  <ContentDates item={item} canEdit={canEdit} onEdit={() => mover.editDates(item.id)} />
                   <div className="flex flex-wrap gap-1 mt-2">
-                    {(['idea', 'planned', 'shot', 'editing', 'ready', 'approved', 'scheduled', 'posted'] as Stage[]).map(s => (
+                    {STAGES.map(s => (
                       <button
                         key={s}
                         type="button"
                         disabled={!canEdit}
-                        onClick={() => moveContent(item.id, s)}
+                        onClick={() => mover.requestMove(item.id, s)}
                         className={`text-[11px] px-2 py-1 rounded-full border ${item.stage === s ? 'bg-foreground text-background border-foreground' : canEdit ? 'hover:bg-muted' : 'opacity-60'}`}
                       >{s}</button>
                     ))}
@@ -376,6 +415,19 @@ export default function ClientDetailPage() {
               </div>
             ))}</Card>
       )}
+
+      {mover.sheet}
+
+      <Sheet open={logOpen} onClose={() => setLogOpen(false)} title="Log a video" footer={<><Button onClick={() => setLogOpen(false)}>Cancel</Button><Button form="log-video" type="submit" variant="primary">Save</Button></>}>
+        <form id="log-video" onSubmit={logVideo} className="space-y-3">
+          <p className="text-sm text-muted-foreground">Record a shoot, or a video that is already live. Dates are kept so shoot-to-post time can be tracked.</p>
+          <Field label="Video title (optional)"><Input autoFocus value={lv.title} onChange={e => setLv({ ...lv, title: e.target.value })} placeholder="e.g. Nexon delivery reel" /></Field>
+          <Field label="Shoot date"><Input type="date" max={today()} value={lv.shotOn} onChange={e => { setLv({ ...lv, shotOn: e.target.value }); setLvError(''); }} /></Field>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={lv.posted} onChange={e => setLv({ ...lv, posted: e.target.checked })} /> Already posted</label>
+          {lv.posted && <Field label="Posted date"><Input type="date" required max={today()} value={lv.postedOn} onChange={e => { setLv({ ...lv, postedOn: e.target.value }); setLvError(''); }} /></Field>}
+          {lvError && <p role="alert" className="text-sm text-red">{lvError}</p>}
+        </form>
+      </Sheet>
 
       <Sheet open={editing} onClose={() => setEditing(false)} title="Edit client" footer={<><Button onClick={() => setEditing(false)}>Cancel</Button><Button form="edit-client" type="submit" variant="primary">Save changes</Button></>}>
         <form id="edit-client" onSubmit={saveEdit} className="space-y-3">
@@ -443,5 +495,21 @@ function MoneyList({ title, total, tone, onAdd, empty, rows }: { title: string; 
         </div>
       )}
     </Card>
+  );
+}
+
+function ContentDates({ item, canEdit, onEdit }: { item: import('@/lib/store').ContentItem; canEdit: boolean; onEdit: () => void }) {
+  if (STAGES.indexOf(item.stage) < STAGES.indexOf('shot')) return null;
+  const tat = turnaroundDays(item);
+  const wait = waitingDays(item);
+  const posted = postedDate(item);
+  return (
+    <p className="mt-1 text-[11px] text-muted-foreground">
+      {item.shotOn ? `Shot ${fmtDate(item.shotOn)}` : 'Shoot date not set'}
+      {posted ? ` · Posted ${fmtDate(posted)}` : ''}
+      {tat !== undefined && <span className="text-green"> · {tat === 0 ? 'same day' : `${tat}d shoot to post`}</span>}
+      {wait !== undefined && <span className={wait >= STUCK_AFTER_DAYS ? 'text-amber' : ''}> · waiting {wait}d since shoot</span>}
+      {canEdit && <button type="button" onClick={onEdit} className="ml-2 underline hover:text-foreground">Edit dates</button>}
+    </p>
   );
 }

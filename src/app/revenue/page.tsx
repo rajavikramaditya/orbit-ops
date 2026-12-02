@@ -16,16 +16,19 @@ export default function RevenuePage() {
   const toast = useToast();
   const [month, setMonth] = useState(currentMonth());
 
+  // Churned clients are in the Bin and never count toward revenue, in any month.
+  const counted = useMemo(() => data.clients.filter(c => c.status !== 'Churned'), [data.clients]);
+
   const months = useMemo(() => {
     const set = new Set<string>([currentMonth()]);
-    for (const c of data.clients) {
+    for (const c of counted) {
       for (const p of c.payments || []) if (p.date) set.add(p.date.slice(0, 7));
       for (const e of c.expenses || []) if (e.date) set.add(e.date.slice(0, 7));
     }
     return [...set].sort().reverse();
-  }, [data.clients]);
+  }, [counted]);
 
-  const active = data.clients.filter(c => c.status !== 'Churned');
+  const active = counted;
 
   const rows = active.map(c => {
     const received = (c.payments || []).filter(p => inMonth(p.date, month)).reduce((s, p) => s + p.amount, 0);
@@ -50,14 +53,14 @@ export default function RevenuePage() {
       const d = new Date(base.getFullYear(), base.getMonth() - i, 1);
       const m = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       let received = 0, spent = 0;
-      for (const c of data.clients) {
+      for (const c of counted) {
         for (const p of c.payments || []) if (inMonth(p.date, m)) received += p.amount;
         for (const e of c.expenses || []) if (inMonth(e.date, m)) spent += e.amount;
       }
       out.push({ m, received, spent });
     }
     return out;
-  }, [data.clients]);
+  }, [counted]);
   const trendMax = Math.max(1, ...trend.map(t => Math.max(t.received, t.spent)));
 
   const unpaid = rows.filter(r => r.fee > 0 && r.received < r.fee);
@@ -84,7 +87,7 @@ export default function RevenuePage() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      <PageHeader title="Revenue" subtitle="Active clients, one month at a time"
+      <PageHeader title="Revenue" subtitle="Active clients, one month at a time. Churned clients in the Bin are not counted"
         actions={
           <>
             <Select value={month} onChange={e => setMonth(e.target.value)} className="w-auto min-w-36">
