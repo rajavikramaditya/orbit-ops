@@ -2,13 +2,20 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { Plus, ArrowRight, Film, CheckCircle2 } from 'lucide-react';
+import { Plus, ArrowRight, Film, CheckCircle2, HelpCircle } from 'lucide-react';
 import { useStore, update, uid, touch, logActivity, clientName, fmtDate, today, type RequestItem, type Priority, type Stage } from '@/lib/store';
 import { useRole } from '@/lib/role';
 import { useToast } from '@/components/toast';
 import { PageHeader, Card, Button, Badge, Field, Input, Select, Textarea, Segmented, EmptyState, Sheet, PriorityBadge } from '@/components/ui';
 
 type Filter = 'open' | 'new' | 'done' | 'all';
+
+const STATUS_LABEL: Record<RequestItem['status'], string> = { new: 'New', triaged: 'Assigned', 'in-progress': 'Work started', done: 'Done' };
+const NEXT_STEP: Record<Exclude<RequestItem['status'], 'done'>, string> = {
+  new: 'choose who will handle it',
+  triaged: 'create a task or content item for it',
+  'in-progress': 'press Done once the client has what they asked for',
+};
 
 const blank = { clientId: '', body: '', channel: 'whatsapp' as RequestItem['channel'], loggedBy: '', priority: 'P2' as Priority, due: '' };
 
@@ -17,6 +24,7 @@ export default function RequestsPage() {
   const { canEdit } = useRole();
   const toast = useToast();
   const [filter, setFilter] = useState<Filter>('open');
+  const [help, setHelp] = useState<boolean | null>(null);
   const [show, setShow] = useState(false);
   const [form, setForm] = useState(blank);
   const [converting, setConverting] = useState<string | null>(null);
@@ -30,6 +38,7 @@ export default function RequestsPage() {
     done: data.requests.filter(r => r.status === 'done').length,
     all: data.requests.length,
   };
+  const showHelp = help ?? data.requests.length < 4;
   const list = data.requests.filter(r => filter === 'all' || (filter === 'done' ? r.status === 'done' : filter === 'new' ? r.status === 'new' : r.status !== 'done'));
 
   const add = (e: React.FormEvent) => {
@@ -99,15 +108,38 @@ export default function RequestsPage() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-5">
-      <PageHeader title="Requests" subtitle="Every call and WhatsApp, logged before work starts"
-        actions={canEdit ? <Button size="sm" variant="primary" onClick={() => setShow(true)}><Plus className="h-3.5 w-3.5" /> Request</Button> : undefined}>
+      <PageHeader title="Requests" subtitle="Whatever a client asks for on a call or WhatsApp, written down here so it becomes real work"
+        actions={<>
+          <Button size="sm" onClick={() => setHelp(!showHelp)}><HelpCircle className="h-3.5 w-3.5" /> How it works</Button>
+          {canEdit ? <Button size="sm" variant="primary" onClick={() => setShow(true)}><Plus className="h-3.5 w-3.5" /> Request</Button> : null}
+        </>}>
         <Segmented<Filter> value={filter} onChange={setFilter} options={[
           { value: 'open', label: 'Open', count: counts.open },
-          { value: 'new', label: 'New', count: counts.new },
+          { value: 'new', label: 'New (not assigned)', count: counts.new },
           { value: 'done', label: 'Done', count: counts.done },
           { value: 'all', label: 'All', count: counts.all },
         ]} />
       </PageHeader>
+
+      {showHelp && (
+        <Card className="p-5">
+          <p className="text-sm font-medium">What is a request?</p>
+          <p className="text-sm text-muted-foreground mt-1">A request is anything a client asks you for: &quot;make a reel for the Diwali offer&quot;, &quot;change the banner&quot;. Log it the moment they say it, so it is not lost in WhatsApp.</p>
+          <ol className="mt-4 grid sm:grid-cols-3 gap-3 text-sm">
+            {[
+              ['1', 'Log it', 'Press + Request, pick the client and write what they asked.'],
+              ['2', 'Give it to someone', 'Choose who will handle it. The request moves to Assigned.'],
+              ['3', 'Turn it into work', 'Create a Task (non-video) or a Content item (video). Press Done when the client has what they asked for.'],
+            ].map(([n, t, d]) => (
+              <li key={n} className="rounded-xl bg-muted p-3">
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-foreground text-background text-xs font-semibold">{n}</span>
+                <p className="font-medium mt-2">{t}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{d}</p>
+              </li>
+            ))}
+          </ol>
+        </Card>
+      )}
 
       {list.length === 0 && <EmptyState icon={<CheckCircle2 className="h-5 w-5" />} title={filter === 'new' ? 'Inbox zero' : 'No requests here'} hint="Log a request the moment a client asks for something, then turn it into a task or a content item." action={canEdit ? <Button size="sm" variant="primary" onClick={() => setShow(true)}>Log a request</Button> : undefined} />}
 
@@ -121,13 +153,14 @@ export default function RequestsPage() {
                   <div className="flex items-center gap-2 flex-wrap">
                     <Link href={`/clients/${r.clientId}`} className="font-medium text-sm hover:underline">{name || 'Unknown client'}</Link>
                     <PriorityBadge priority={r.priority || 'P2'} />
-                    <Badge tone={r.status === 'done' ? 'green' : r.status === 'new' ? 'amber' : 'neutral'}>{r.status}</Badge>
+                    <Badge tone={r.status === 'done' ? 'green' : r.status === 'new' ? 'amber' : 'neutral'}>{STATUS_LABEL[r.status]}</Badge>
                   </div>
                   <p className="text-sm mt-1.5 whitespace-pre-wrap">{r.body}</p>
                   <p className="text-xs text-muted-foreground mt-1">
                     {r.channel} · {r.loggedBy || 'unlogged'} · {fmtDate(r.receivedAt, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
                     {r.due ? ` · due ${fmtDate(r.due)}` : ''}
                   </p>
+                  {r.status !== 'done' && <p className="text-xs mt-1.5 font-medium text-foreground">Next: {NEXT_STEP[r.status]}</p>}
                 </div>
               </div>
 
@@ -137,7 +170,7 @@ export default function RequestsPage() {
                     <option value="">Assign…</option>
                     {members.map(n => <option key={n}>{n}</option>)}
                   </Select>
-                  <Button size="sm" onClick={() => openConvert(r)}><ArrowRight className="h-3.5 w-3.5" /> Turn into work</Button>
+                  <Button size="sm" onClick={() => openConvert(r)}><ArrowRight className="h-3.5 w-3.5" /> Create task or content</Button>
                   <Button size="sm" variant="ghost" onClick={() => setStatus(r.id, 'done')} className="ml-auto"><CheckCircle2 className="h-3.5 w-3.5" /> Done</Button>
                 </div>
               )}
@@ -187,7 +220,7 @@ export default function RequestsPage() {
         </form>
       </Sheet>
 
-      <Sheet open={!!converting} onClose={() => setConverting(null)} title="Turn into work" footer={<><Button onClick={() => setConverting(null)}>Cancel</Button><Button form="convert" type="submit" variant="primary">Create</Button></>}>
+      <Sheet open={!!converting} onClose={() => setConverting(null)} title="Create task or content" footer={<><Button onClick={() => setConverting(null)}>Cancel</Button><Button form="convert" type="submit" variant="primary">Create</Button></>}>
         <form id="convert" onSubmit={convert} className="space-y-3">
           <Segmented<'task' | 'content'> value={conv.kind} onChange={k => setConv({ ...conv, kind: k })} options={[{ value: 'task', label: 'Task' }, { value: 'content', label: 'Content item' }]} />
           <Field label="Title"><Input required value={conv.title} onChange={e => setConv({ ...conv, title: e.target.value })} /></Field>

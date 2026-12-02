@@ -112,8 +112,8 @@ export function HealthBadge({ health }: { health: Health }) {
   return <Badge tone={health} dot>{healthLabel(health)}</Badge>;
 }
 
-export function PriorityBadge({ priority }: { priority: 'P1' | 'P2' | 'P3' }) {
-  return <Badge tone={priority === 'P1' ? 'red' : priority === 'P2' ? 'neutral' : 'neutral'}>{priority}</Badge>;
+export function PriorityBadge({ priority, escalated, title }: { priority: 'P1' | 'P2' | 'P3'; escalated?: boolean; title?: string }) {
+  return <span title={title}><Badge tone={priority === 'P1' ? 'red' : 'neutral'}>{escalated ? '↑ ' : ''}{priority}</Badge></span>;
 }
 
 export function Avatar({ name, className, size = 'md' }: { name: string; className?: string; size?: 'sm' | 'md' | 'lg' }) {

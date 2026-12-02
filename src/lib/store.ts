@@ -60,6 +60,8 @@ export interface Client {
   /** Day of the month (1–28) this client's delivery cycle starts. Pendency is counted from here, not from the 1st. */
   cycleStartDay?: number;
   history?: CycleRecord[];
+  /** Videos still owed from earlier cycles. Posting clears these before it counts toward the current cycle. */
+  backlog?: number;
   payments?: Payment[];
   expenses?: Expense[];
   activity?: Activity[];
@@ -107,6 +109,13 @@ export interface ContentItem {
   postedAt?: string;
   /** When the item last changed stage. Used to spot work that is stuck. */
   stageAt?: string;
+  /** YYYY-MM-DD the footage was shot. */
+  shotOn?: string;
+  /** YYYY-MM-DD the video went live. */
+  postedOn?: string;
+  stageLog?: { stage: Stage; at: string }[];
+  /** This posted video cleared a pending video from an earlier cycle instead of counting toward the current one. */
+  clearedBacklog?: boolean;
   sourceRequestId?: string;
 }
 
@@ -284,6 +293,10 @@ export function computeHealth(c: Client, now = new Date()): Health {
   const quiet = daysSince(c.lastActivityAt);
   if (c.status === 'Paused' || c.status === 'Onboarding') return quiet >= 10 ? 'amber' : 'green';
   const { cycle, gap } = pendency(c, now);
+  // Videos still owed from an earlier month are never "on track".
+  const owed = backlogOf(c);
+  if (owed >= Math.max(3, c.videosPromised * 0.25)) return 'red';
+  if (owed > 0) return 'amber';
   if (quiet >= 7) return 'red';
   if (cycle.day > 7 && gap >= Math.max(3, c.videosPromised * 0.3)) return 'red';
   if (quiet >= 4 || gap >= 2) return 'amber';
@@ -292,9 +305,19 @@ export function computeHealth(c: Client, now = new Date()): Health {
 
 export const healthLabel = (h: Health) => (h === 'red' ? 'At risk' : h === 'amber' ? 'Watch' : 'On track');
 
+/** Shortfall of the most recent closed cycle, for clients saved before backlog was tracked. */
+function initialBacklog(c: Client): number {
+  const h = c.history?.[0];
+  if (!h || (c.status !== 'Active' && c.status !== 'Onboarding')) return 0;
+  const start = h.month.length === 7 ? `${h.month}-01` : h.month;
+  if (daysSince(start) > 70) return 0;
+  return Math.max(0, h.promised - h.posted);
+}
+
 function rolloverCycles(data: AppData): boolean {
   let changed = false;
   for (const c of data.clients) {
+    if (c.backlog === undefined) { c.backlog = initialBacklog(c); changed = true; }
     const cycle = clientCycle(cycleStartDayOf(c));
     const stored = c.cycleMonth;
     // Missing, or the old calendar key (YYYY-MM): adopt the current cycle and keep the count.
@@ -308,8 +331,10 @@ function rolloverCycles(data: AppData): boolean {
     // A later start means the day was edited; keep the videos already posted.
     if (stored < cycle.key) {
       if (c.status !== 'Churned') {
+        const short = c.status === 'Active' || c.status === 'Onboarding' ? Math.max(0, c.videosPromised - c.videosPosted) : 0;
+        c.backlog = (c.backlog || 0) + short;
         c.history = [{ month: stored, posted: c.videosPosted, promised: c.videosPromised }, ...(c.history || [])].slice(0, 24);
-        c.activity = [{ id: uid(), clientId: c.id, text: `New cycle started · ${formatDay(cycle.start)} (last cycle ${c.videosPosted}/${c.videosPromised})`, at: new Date().toISOString() }, ...(c.activity || [])];
+        c.activity = [{ id: uid(), clientId: c.id, text: `New cycle started · ${formatDay(cycle.start)} (last cycle ${c.videosPosted}/${c.videosPromised}${short ? `, ${short} carried over as pending` : ''})`, at: new Date().toISOString() }, ...(c.activity || [])];
       }
       c.videosPosted = 0;
     }
@@ -587,4 +612,149 @@ export function daysSinceBackup(): number | null {
     const v = localStorage.getItem(BACKUP_KEY);
     return v ? daysSince(v) : null;
   } catch { return null; }
+}
+
+// ---------- Delivery backlog ----------
+
+export const backlogOf = (c: Pick<Client, 'backlog'>) => Math.max(0, c.backlog || 0);
+
+/** Count one posted video. Pending work from earlier cycles is cleared first. */
+export function countPosted(c: Client, item?: ContentItem): 'backlog' | 'cycle' {
+  if (backlogOf(c) > 0) {
+    c.backlog = backlogOf(c) - 1;
+    if (item) item.clearedBacklog = true;
+    return 'backlog';
+  }
+  c.videosPosted += 1;
+  if (item) item.clearedBacklog = false;
+  return 'cycle';
+}
+
+export function uncountPosted(c: Client, item?: ContentItem) {
+  if (item?.clearedBacklog) { c.backlog = backlogOf(c) + 1; item.clearedBacklog = false; }
+  else c.videosPosted = Math.max(0, c.videosPosted - 1);
+}
+
+// ---------- Shoot-to-post tracking ----------
+
+const dayKey = (iso: string) => iso.slice(0, 10);
+
+export function daysBetween(from: string, to: string) {
+  return Math.round((Date.parse(dayKey(to)) - Date.parse(dayKey(from))) / 86400000);
+}
+
+/** Date this video went live, falling back to the timestamp saved by older versions. */
+export const postedDate = (i: ContentItem) => i.postedOn || (i.postedAt ? dayKey(i.postedAt) : undefined);
+
+/** Days from shoot to post, when both dates are known. */
+export function turnaroundDays(i: ContentItem) {
+  const posted = postedDate(i);
+  return i.shotOn && posted ? Math.max(0, daysBetween(i.shotOn, posted)) : undefined;
+}
+
+/** Days a shot video has been waiting to go live. */
+export function waitingDays(i: ContentItem) {
+  return i.shotOn && i.stage !== 'posted' ? Math.max(0, daysBetween(i.shotOn, today())) : undefined;
+}
+
+export function lastShootOn(data: AppData, clientId: string) {
+  return data.content.filter(i => i.clientId === clientId && i.shotOn).map(i => i.shotOn as string).sort().pop();
+}
+
+export function lastPostedOn(data: AppData, clientId: string) {
+  return data.content.filter(i => i.clientId === clientId).map(postedDate).filter(Boolean).sort().pop() as string | undefined;
+}
+
+/**
+ * Move a content item to a stage, keeping the client's delivery count, the stage
+ * history and the shoot / posted dates in step. Returns how a posted video was counted.
+ */
+export function moveContentStage(d: AppData, id: string, stage: Stage, dates: { shotOn?: string; postedOn?: string } = {}): 'backlog' | 'cycle' | undefined {
+  const item = d.content.find(x => x.id === id);
+  const c = item && d.clients.find(x => x.id === item.clientId);
+  if (!item || !c || item.stage === stage) return undefined;
+  const now = new Date().toISOString();
+  const wasPosted = item.stage === 'posted';
+  const shotIdx = STAGES.indexOf('shot');
+  item.stage = stage;
+  item.stageAt = now;
+  item.stageLog = [...(item.stageLog || []), { stage, at: now }].slice(-30);
+  if (STAGES.indexOf(stage) >= shotIdx) item.shotOn = dates.shotOn || item.shotOn || today();
+  else item.shotOn = undefined;
+  let counted: 'backlog' | 'cycle' | undefined;
+  if (stage === 'posted' && !wasPosted) {
+    item.postedAt = now;
+    item.postedOn = dates.postedOn || today();
+    counted = countPosted(c, item);
+    logActivity(d, c.id, `Posted: ${item.title}${counted === 'backlog' ? ' · cleared a pending video' : ''}`);
+  } else if (wasPosted && stage !== 'posted') {
+    uncountPosted(c, item);
+    item.postedAt = undefined;
+    item.postedOn = undefined;
+    logActivity(d, c.id, `Moved back from posted: ${item.title}`);
+  }
+  touch(d, c.id);
+  return counted;
+}
+
+export function setContentDates(d: AppData, id: string, dates: { shotOn?: string; postedOn?: string }) {
+  const item = d.content.find(x => x.id === id);
+  if (!item) return;
+  item.shotOn = dates.shotOn || undefined;
+  if (item.stage === 'posted') item.postedOn = dates.postedOn || item.postedOn;
+  logActivity(d, item.clientId, `Dates updated: ${item.title}`);
+}
+
+// ---------- Priority ----------
+
+export type PriorityLevel = 'urgent' | 'high' | 'normal';
+export interface ClientPriority { score: number; level: PriorityLevel; reasons: string[]; backlog: number }
+
+/**
+ * Who needs work first today. Videos still owed from an earlier month outrank
+ * everything else, because that month is already over.
+ */
+export function clientPriority(data: AppData, c: Client, now = new Date()): ClientPriority {
+  const reasons: string[] = [];
+  if (c.status === 'Churned' || c.status === 'Paused') return { score: 0, level: 'normal', reasons, backlog: 0 };
+  const backlog = backlogOf(c);
+  let score = 0;
+  if (backlog > 0) {
+    score += 1000 + backlog * 10;
+    reasons.push(`${backlog} video${backlog > 1 ? 's' : ''} pending from last month`);
+  }
+  if (c.status === 'Active') {
+    const p = pendency(c, now);
+    if (p.cycle.day > 7 && p.gap >= Math.max(3, c.videosPromised * 0.3)) { score += 300; reasons.push(`${p.gap} behind this month's pace`); }
+    else if (p.gap >= 2) { score += 100; reasons.push(`${p.gap} behind pace`); }
+    if (p.remaining > 0 && p.daysLeft <= 5) { score += 200; reasons.push(`${p.remaining} still owed, ${p.daysLeft} day${p.daysLeft === 1 ? '' : 's'} left in the month`); }
+  }
+  const day = today();
+  const overdue = data.tasks.filter(t => t.clientId === c.id && t.status !== 'done' && t.due && t.due < day).length;
+  if (overdue) { score += 60 * overdue; reasons.push(`${overdue} overdue task${overdue > 1 ? 's' : ''}`); }
+  const waiting = data.content.filter(i => i.clientId === c.id && (waitingDays(i) ?? 0) >= STUCK_AFTER_DAYS).length;
+  if (waiting) { score += 40 * waiting; reasons.push(`${waiting} shot video${waiting > 1 ? 's' : ''} waiting to be posted`); }
+  const fresh = data.requests.filter(r => r.clientId === c.id && r.status === 'new').length;
+  if (fresh) { score += 30 * fresh; reasons.push(`${fresh} new request${fresh > 1 ? 's' : ''}`); }
+  const quiet = daysSince(c.lastActivityAt);
+  if (quiet >= 7) { score += 150; reasons.push(`No activity for ${quiet} days`); }
+  else if (quiet >= 4) { score += 50; reasons.push(`Quiet for ${quiet} days`); }
+  const level: PriorityLevel = backlog > 0 || score >= 300 ? 'urgent' : score >= 100 ? 'high' : 'normal';
+  return { score, level, reasons, backlog };
+}
+
+const PRIORITY_RANK: Record<Priority, number> = { P1: 0, P2: 1, P3: 2 };
+export const priorityRank = (p: Priority) => PRIORITY_RANK[p];
+
+/** A task's priority after taking its client's situation into account. */
+export function effectivePriority(data: AppData, t: Task): { priority: Priority; escalated: boolean; reason?: string } {
+  const own = { priority: t.priority, escalated: false };
+  if (t.status === 'done' || !t.clientId) return own;
+  const c = data.clients.find(x => x.id === t.clientId);
+  if (!c) return own;
+  const cp = clientPriority(data, c);
+  if (cp.backlog > 0) return { priority: 'P1', escalated: t.priority !== 'P1', reason: 'Last month\u2019s videos are still pending' };
+  if (cp.level === 'urgent') return { priority: 'P1', escalated: t.priority !== 'P1', reason: 'Client is falling behind' };
+  if (cp.level === 'high' && t.priority === 'P3') return { priority: 'P2', escalated: true, reason: 'Client needs attention' };
+  return own;
 }

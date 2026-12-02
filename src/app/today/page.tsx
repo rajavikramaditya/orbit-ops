@@ -3,11 +3,11 @@
 import { useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AlertTriangle, CalendarClock, Inbox, Moon, CheckCircle2, Plus, Hourglass, Users, Wallet, ShieldAlert, Copy, MessageCircle } from 'lucide-react';
-import { useStore, update, touch, uid, today, pendency, formatDay, daysSince, clientName, inr, fmtDate, isOverdue, stuckContent, stageDays, memberLoad, dueNow, whatsappLink, daysSinceBackup, BACKUP_EVERY_DAYS, type Task, type RequestItem } from '@/lib/store';
+import { AlertTriangle, CalendarClock, Inbox, Moon, CheckCircle2, Plus, Hourglass, Users, Wallet, ShieldAlert, Copy, MessageCircle, Flame } from 'lucide-react';
+import { useStore, update, touch, uid, today, pendency, formatDay, daysSince, clientName, inr, fmtDate, isOverdue, stuckContent, stageDays, memberLoad, dueNow, whatsappLink, daysSinceBackup, BACKUP_EVERY_DAYS, clientPriority, effectivePriority, priorityRank, backlogOf, type Task, type RequestItem } from '@/lib/store';
 import { useRole } from '@/lib/role';
 import { useToast } from '@/components/toast';
-import { PageHeader, Card, Button, Stat, SectionTitle, HealthBadge, PriorityBadge, ProgressBar, EmptyState, Sheet, Field, Input, Select, Textarea } from '@/components/ui';
+import { PageHeader, Card, Button, Stat, SectionTitle, HealthBadge, PriorityBadge, Badge, ProgressBar, EmptyState, Sheet, Field, Input, Select, Textarea } from '@/components/ui';
 
 export default function TodayPage() {
   const data = useStore();
@@ -24,8 +24,16 @@ export default function TodayPage() {
   const quiet = active.filter(c => daysSince(c.lastActivityAt) >= 5).sort((a, b) => daysSince(b.lastActivityAt) - daysSince(a.lastActivityAt));
   const newRequests = data.requests.filter(r => r.status === 'new');
   const openTasks = data.tasks.filter(t => t.status !== 'done');
-  const overdue = openTasks.filter(t => isOverdue(t.due)).sort((a, b) => a.due.localeCompare(b.due));
-  const dueToday = openTasks.filter(t => t.due === day);
+  const byPriority = (a: Task, b: Task) => priorityRank(effectivePriority(data, a).priority) - priorityRank(effectivePriority(data, b).priority) || a.due.localeCompare(b.due);
+  const overdue = openTasks.filter(t => isOverdue(t.due)).sort(byPriority);
+  const dueToday = openTasks.filter(t => t.due === day).sort(byPriority);
+
+  // Who to work on first: pending work from last month outranks everything else.
+  const ranked = data.clients
+    .filter(c => c.status === 'Active' || c.status === 'Onboarding')
+    .map(c => ({ c, p: clientPriority(data, c) }))
+    .sort((a, b) => b.p.score - a.p.score || a.c.name.localeCompare(b.c.name));
+  const focus = ranked.filter(x => x.p.level !== 'normal');
 
   const expected = active.reduce((s, c) => s + (c.monthlyFee || 0), 0);
   const received = active.reduce((s, c) => s + dueNow(c).paid, 0);
@@ -44,6 +52,7 @@ export default function TodayPage() {
     const lines = [
       `*${data.settings.companyName} · ${dateLabel}*`,
       `Overdue tasks: ${overdue.length} · New requests: ${newRequests.length}`,
+      focus.length ? `Priority: ${focus.slice(0, 5).map(x => `${x.c.name}${x.p.backlog ? ` (${x.p.backlog} pending from last month)` : ''}`).join(', ')}` : 'Priority: none',
       behind.length ? `Behind pace: ${behind.map(c => `${c.name} (${pendency(c).gap})`).join(', ')}` : 'Behind pace: none',
       stuck.length ? `Stuck content: ${stuck.slice(0, 5).map(i => `${i.title} (${stageDays(i)}d ${i.stage})`).join(', ')}` : 'Stuck content: none',
     ];
@@ -63,7 +72,7 @@ export default function TodayPage() {
   };
 
   const dateLabel = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
-  const attention = overdue.length + newRequests.length + atRisk.length;
+  const attention = overdue.length + newRequests.length + focus.filter(x => x.p.level === 'urgent').length;
 
   return (
     <div className="max-w-4xl mx-auto space-y-8">
@@ -101,11 +110,34 @@ export default function TodayPage() {
           : <Stat label="At risk" value={atRisk.length} tone={atRisk.length ? 'red' : undefined} hint="Clients going quiet" />}
       </div>
 
+      {focus.length > 0 && (
+        <section>
+          <SectionTitle right={<span className="text-xs text-muted-foreground">Last month&apos;s pending work comes first</span>}><span className="inline-flex items-center gap-1.5"><Flame className="h-3.5 w-3.5 text-red" /> Priority today</span></SectionTitle>
+          <Card>
+            {focus.slice(0, 6).map(({ c, p }, i) => (
+              <Link key={c.id} href={`/clients/${c.id}`} className="flex items-start gap-3 px-4 py-3 border-b last:border-b-0 hover:bg-muted/50 transition-colors">
+                <span className="mt-0.5 h-6 w-6 shrink-0 rounded-full bg-muted text-[11px] font-semibold tabular-nums flex items-center justify-center">{i + 1}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <p className="text-sm font-medium truncate">{c.name}</p>
+                    <Badge tone={p.level === 'urgent' ? 'red' : 'amber'}>{p.level === 'urgent' ? 'Urgent' : 'High'}</Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-0.5">{c.owner || 'Unassigned'}</p>
+                  <ul className="mt-1 space-y-0.5">
+                    {p.reasons.slice(0, 3).map(r => <li key={r} className={`text-xs ${p.backlog > 0 && r.includes('pending from last month') ? 'text-red font-medium' : 'text-muted-foreground'}`}>{r}</li>)}
+                  </ul>
+                </div>
+              </Link>
+            ))}
+          </Card>
+        </section>
+      )}
+
       {overdue.length > 0 && (
         <section>
           <SectionTitle><span className="inline-flex items-center gap-1.5"><AlertTriangle className="h-3.5 w-3.5 text-red" /> Overdue</span></SectionTitle>
           <Card>
-            {overdue.map(t => <TaskRow key={t.id} task={t} client={clientName(data, t.clientId)} canEdit={canEdit} onDone={() => complete(t.id)} />)}
+            {overdue.map(t => <TaskRow key={t.id} task={t} ep={effectivePriority(data, t)} client={clientName(data, t.clientId)} canEdit={canEdit} onDone={() => complete(t.id)} />)}
           </Card>
         </section>
       )}
@@ -114,7 +146,7 @@ export default function TodayPage() {
         <SectionTitle><span className="inline-flex items-center gap-1.5"><CalendarClock className="h-3.5 w-3.5" /> Due today</span></SectionTitle>
         {dueToday.length === 0
           ? <EmptyState title="Nothing due today" hint="Tasks with today's date show up here." />
-          : <Card>{dueToday.map(t => <TaskRow key={t.id} task={t} client={clientName(data, t.clientId)} canEdit={canEdit} onDone={() => complete(t.id)} />)}</Card>}
+          : <Card>{dueToday.map(t => <TaskRow key={t.id} task={t} ep={effectivePriority(data, t)} client={clientName(data, t.clientId)} canEdit={canEdit} onDone={() => complete(t.id)} />)}</Card>}
       </section>
 
       {newRequests.length > 0 && (
@@ -177,9 +209,9 @@ export default function TodayPage() {
       <section>
         <SectionTitle right={<span className="text-xs text-muted-foreground">Paced across each client&apos;s own month</span>}>Monthly delivery</SectionTitle>
         <div className="grid sm:grid-cols-2 gap-3">
-          {active
-            .slice()
-            .sort((a, b) => pendency(b).gap - pendency(a).gap)
+          {ranked
+            .map(x => x.c)
+            .filter(c => c.status === 'Active')
             .map(c => {
               const pace = pendency(c);
               const gap = pace.gap;
@@ -191,6 +223,7 @@ export default function TodayPage() {
                       <span className={`text-sm tabular-nums shrink-0 ${gap > 1 ? 'text-red' : 'text-muted-foreground'}`}>{c.videosPosted}<span className="text-muted-foreground">/{c.videosPromised}</span></span>
                     </div>
                     <ProgressBar value={c.videosPosted} max={c.videosPromised} tone={c.health} />
+                    {backlogOf(c) > 0 && <p className="mt-1.5 text-[11px] font-medium text-red">{backlogOf(c)} pending from last month</p>}
                     <div className="mt-2 flex items-center justify-between text-[11px] text-muted-foreground">
                       <HealthBadge health={c.health} />
                       <span>{gap > 0 ? `${gap} behind` : gap === 0 ? 'On pace' : `${-gap} ahead`} · Cycle {formatDay(pace.cycle.start)}</span>
@@ -230,7 +263,7 @@ function greeting() {
   return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
 }
 
-function TaskRow({ task, client, canEdit, onDone }: { task: Task; client?: string; canEdit: boolean; onDone: () => void }) {
+function TaskRow({ task, ep, client, canEdit, onDone }: { task: Task; ep: ReturnType<typeof effectivePriority>; client?: string; canEdit: boolean; onDone: () => void }) {
   return (
     <div className="flex items-center gap-3 px-4 py-3 border-b last:border-b-0">
       <button disabled={!canEdit} onClick={onDone} aria-label="Mark done" className={`h-6 w-6 rounded-full border-2 border-foreground/30 shrink-0 flex items-center justify-center group ${canEdit ? 'hover:border-green hover:bg-green-soft' : 'opacity-60'}`}>
@@ -239,8 +272,9 @@ function TaskRow({ task, client, canEdit, onDone }: { task: Task; client?: strin
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium truncate">{task.title}</p>
         <p className="text-xs text-muted-foreground truncate">{[client, task.assignee, task.due && `due ${fmtDate(task.due)}`].filter(Boolean).join(' · ')}</p>
+        {ep.escalated && ep.reason && <p className="text-[11px] text-red truncate">{ep.reason}</p>}
       </div>
-      <PriorityBadge priority={task.priority} />
+      <PriorityBadge priority={ep.priority} escalated={ep.escalated} title={ep.reason} />
     </div>
   );
 }

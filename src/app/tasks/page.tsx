@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { Plus, CheckCircle2, Pencil, Trash2 } from 'lucide-react';
-import { useStore, update, uid, touch, logActivity, clientName, fmtDate, today, isOverdue, type Task, type Priority } from '@/lib/store';
+import { useStore, update, uid, touch, logActivity, clientName, fmtDate, today, isOverdue, effectivePriority, priorityRank, type Task, type Priority } from '@/lib/store';
 import { useRole } from '@/lib/role';
 import { useToast } from '@/components/toast';
 import { PageHeader, Card, Button, Field, Input, Select, Segmented, EmptyState, Sheet, PriorityBadge } from '@/components/ui';
@@ -45,7 +45,7 @@ export default function TasksPage() {
       { label: 'No date', items: visible.filter(t => !t.due) },
     ];
     for (const b of buckets) {
-      b.items.sort((a, c) => (a.due || '').localeCompare(c.due || '') || a.priority.localeCompare(c.priority));
+      b.items.sort((a, c) => priorityRank(effectivePriority(data, a).priority) - priorityRank(effectivePriority(data, c).priority) || (a.due || '').localeCompare(c.due || ''));
       if (b.items.length) groups.push(b);
     }
   }
@@ -99,7 +99,7 @@ export default function TasksPage() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-5">
-      <PageHeader title="Tasks" subtitle="Everything that is not a video"
+      <PageHeader title="Tasks" subtitle="Everything that is not a video. Work for clients who are behind rises to the top"
         actions={canEdit ? <Button size="sm" variant="primary" onClick={openNew}><Plus className="h-3.5 w-3.5" /> Task</Button> : undefined}>
         <Segmented<Filter> value={filter} onChange={setFilter} options={[
           { value: 'open', label: 'Open', count: counts.open },
@@ -132,7 +132,12 @@ export default function TasksPage() {
                     {t.clientId && <> · <Link href={`/clients/${t.clientId}`} className="hover:underline">open client</Link></>}
                   </p>
                 </div>
-                <PriorityBadge priority={t.priority} />
+                {(() => { const ep = effectivePriority(data, t); return (
+                  <div className="flex flex-col items-end gap-0.5 shrink-0">
+                    <PriorityBadge priority={ep.priority} escalated={ep.escalated} title={ep.reason} />
+                    {ep.escalated && ep.reason && <span className="text-[10px] text-red max-w-32 text-right leading-tight">{ep.reason}</span>}
+                  </div>
+                ); })()}
                 {isOverdue(t.due, t.status) && <span className="text-[11px] text-red shrink-0">Overdue</span>}
                 {canEdit && (
                   <>

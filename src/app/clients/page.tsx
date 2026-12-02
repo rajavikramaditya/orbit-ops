@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Plus, Search, Download } from 'lucide-react';
-import { useStore, update, uid, sum, inr, pendency, cycleStartDayOf, clientCycle, clampCycleDay, formatDay, type Client, type Health } from '@/lib/store';
+import { useStore, update, uid, sum, inr, pendency, cycleStartDayOf, clientCycle, clampCycleDay, formatDay, clientPriority, backlogOf, lastShootOn, lastPostedOn, fmtDate, type Client, type Health } from '@/lib/store';
 import { useRole } from '@/lib/role';
 import { useToast } from '@/components/toast';
 import { PageHeader, Card, Button, Input, Select, Field, Textarea, Segmented, HealthBadge, Avatar, ProgressBar, EmptyState, Sheet } from '@/components/ui';
@@ -46,9 +46,9 @@ export default function ClientsPage() {
     return filtered.sort((a, b) => {
       if (sort === 'name') return a.name.localeCompare(b.name);
       if (sort === 'fee') return (b.monthlyFee || 0) - (a.monthlyFee || 0);
-      return pendency(b).gap - pendency(a).gap || rank[a.health] - rank[b.health] || a.name.localeCompare(b.name);
+      return clientPriority(data, b).score - clientPriority(data, a).score || rank[a.health] - rank[b.health] || a.name.localeCompare(b.name);
     });
-  }, [active, churned, filter, query, owner, sort, canFees]);
+  }, [active, churned, filter, query, owner, sort, canFees, data]);
 
   const add = (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,7 +122,7 @@ export default function ClientsPage() {
           {owners.map(o => <option key={o}>{o}</option>)}
         </Select>
         <Select value={sort} onChange={e => setSort(e.target.value as typeof sort)} className="sm:w-44">
-          <option value="attention">Needs attention</option>
+          <option value="attention">Priority first</option>
           <option value="name">Name</option>
           {canFees && <option value="fee">Monthly fee</option>}
         </Select>
@@ -161,6 +161,8 @@ export default function ClientsPage() {
                       <span className="tabular-nums">{c.videosPosted}/{c.videosPromised} · {paceText}</span>
                       <span>Cycle {formatDay(pace.cycle.start)}</span>
                     </div>
+                    {backlogOf(c) > 0 && <p className="mt-1.5 text-[11px] font-medium text-red">{backlogOf(c)} pending from last month</p>}
+                    <p className="mt-1 text-[11px] text-muted-foreground">Last shoot {lastShootOn(data, c.id) ? fmtDate(lastShootOn(data, c.id)) : '—'} · Last post {lastPostedOn(data, c.id) ? fmtDate(lastPostedOn(data, c.id)) : '—'}</p>
                   </>
                 )}
                 {isOwner && (received > 0 || spent > 0) && (
